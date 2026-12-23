@@ -77,7 +77,9 @@ system_ss.add(when: 'CONFIG_RK3588', if_true: files(
   'rk3588_cru.c',
   'rk3588_pmu.c',
   'rk3588_scmi.c',
+  'rk3588_rng.c',
   'rk806.c',
+  'rk8602.c',
   'rockchip_grf.c',
 ))
 system_ss.add(when: 'CONFIG_IMX_CCM', if_true: files('imx_ccm.c'))

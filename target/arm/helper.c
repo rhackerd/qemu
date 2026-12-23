@@ -9880,6 +9880,10 @@ void arm_cpu_do_interrupt(CPUState *cs)
         return;
     }
 
+    if (cpu->exception_hook) {
+        cpu->exception_hook(cpu, cpu->exception_hook_opaque);
+    }
+
     /*
      * Semihosting semantics depend on the register width of the code
      * that caused the exception, not the target exception level, so

@@ -1059,6 +1059,10 @@ struct ArchCPU {
     bool (*firmware_call)(ARMCPU *cpu, void *opaque);
     void *firmware_call_opaque;
 
+    /* Optional hook which is told about exceptions before they are taken. */
+    void (*exception_hook)(ARMCPU *cpu, void *opaque);
+    void *exception_hook_opaque;
+
     /* For v8M, initial value of the Secure VTOR */
     uint32_t init_svtor;
     /* For v8M, initial value of the Non-secure VTOR */

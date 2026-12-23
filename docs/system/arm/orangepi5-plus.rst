@@ -60,3 +60,44 @@ example, an NVMe drive:
 
 The USB 2 ports are the buses ``usb-bus.0`` and ``usb-bus.1``, the USB 3 ports
 ``usb-bus.2`` and ``usb-bus.3``.
+
+Kernels that are not Linux can be started as ELF files. They run in EL2 and get
+the address of the device tree in ``x0``, like they would from U-Boot. The first
+2 MiB of RAM belong to the firmware on the real board and should not be used.
+
+Finding mistakes of a kernel
+----------------------------
+
+By default the devices work even if a kernel forgets to turn on their clock,
+while the real board just hangs. With ``-M orangepi5-plus,strict=on`` such
+accesses fail and QEMU explains what is wrong, where in the kernel it happened
+and how to fix it::
+
+  [opi5+] PROBLEM 1: UART2 (serial port) is used while its clock PCLK_UART2 is off
+      Access:     32-bit write of 0x58 to 0xfeb50000 (UART2 + 0x0)
+      Where:      CPU 0, code at 0x401020, in uart_putc + 0x18
+      Return to:  0x401168, in main + 0x18 (register x30)
+      Real board: the CPU hangs here, without any message
+      Fix:        write 0x00080000 to 0xfd7c0830 first, this turns the clock on
+
+It finds
+
+* devices that are used without clock or power, or while they are in reset
+* PLLs with impossible settings, and waiting for a PHY that cannot get ready
+* writes to registers with a write mask that change nothing
+* accesses to addresses without a device, or of the wrong size
+* crashes of the kernel itself, with the reason in plain words
+
+Every problem is reported once. A ``NOTE`` tells about hardware that QEMU does
+not emulate, which is not a mistake of the kernel. These options turn on the
+strict mode as well:
+
+``strict-log=FILE``
+  Write the messages to a file instead of the terminal.
+
+``strict-symbols=FILE``
+  Take function names from this ELF file. Needed for flat images.
+
+The state after reset is that all clocks and power domains are on. Boot loaders
+may leave the real board in a different state, so a kernel without problems here
+can still fail there.

@@ -627,6 +627,9 @@ config RK3588
     select ROCKCHIP_GPIO
     select ROCKCHIP_SPI
     select ROCKCHIP_TIMER
+    select USB_DWC3
+    select USB_EHCI_SYSBUS
+    select USB_OHCI_SYSBUS
     select SERIAL_MM
     select UNIMP
 

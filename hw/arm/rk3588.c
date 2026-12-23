@@ -48,6 +48,15 @@
 #define RK3588_HDMI0_IRQ        172
 #define RK3588_HDPTX_BASE       0xfed60000
 #define RK3588_HDPTX_GRF_BASE   0xfd5e0000
+#define RK3588_USB2_BASE        0xfc800000
+#define RK3588_USB2_STRIDE      0x80000
+#define RK3588_USB2_OHCI        0x40000
+#define RK3588_USB2_IRQ         215
+#define RK3588_USB2_PORTS       6
+#define RK3588_USB3_BASE        0xfc000000
+#define RK3588_USB3_STRIDE      0x400000
+#define RK3588_USB3_IRQ         220
+#define RK3588_USBDP_PHY_BASE   0xfed80000
 #define RK3588_IO_BASE          0xf0000000
 #define RK3588_IO_SIZE          0x10000000
 #define RK3588_PCIE_DBI_BASE    0xa40000000ULL
@@ -192,6 +201,21 @@ static void rk3588_init(Object *obj)
     object_initialize_child(obj, "wdt", &s->wdt, TYPE_DW_WDT);
     object_initialize_child(obj, "rng", &s->rng, TYPE_RK3588_RNG);
 
+    for (i = 0; i < RK3588_NUM_USB2_HOSTS; i++) {
+        g_autofree char *ehci = g_strdup_printf("ehci%d", i);
+        g_autofree char *ohci = g_strdup_printf("ohci%d", i);
+
+        object_initialize_child(obj, ehci, &s->ehci[i], TYPE_PLATFORM_EHCI);
+        object_initialize_child(obj, ohci, &s->ohci[i], TYPE_SYSBUS_OHCI);
+    }
+    for (i = 0; i < RK3588_NUM_USB3S; i++) {
+        g_autofree char *name = g_strdup_printf("usb3-%d", i);
+        g_autofree char *phy = g_strdup_printf("usbdp-phy%d", i);
+
+        object_initialize_child(obj, name, &s->usb3[i], TYPE_USB_DWC3);
+        object_initialize_child(obj, phy, &s->usbdp_phy[i],
+                                TYPE_RK3588_USBDP_PHY);
+    }
     object_initialize_child(obj, "vop", &s->vop, TYPE_RK3588_VOP2);
     object_initialize_child(obj, "vop-irq", &s->vop_irq, TYPE_OR_IRQ);
     object_initialize_child(obj, "hdmi0", &s->hdmi0, TYPE_DW_HDMI_QP);
@@ -464,6 +488,50 @@ static bool rk3588_realize_display(RK3588State *s, Error **errp)
                               RK3588_HDMI0_IRQ, errp);
 }
 
+static bool rk3588_realize_usb(RK3588State *s, Error **errp)
+{
+    DeviceState *gic = DEVICE(&s->gic);
+
+    for (int i = 0; i < RK3588_NUM_USB2_HOSTS; i++) {
+        hwaddr base = RK3588_USB2_BASE + i * RK3588_USB2_STRIDE;
+        /* Each EHCI controller creates the bus its companion shares */
+        g_autofree char *bus = g_strdup_printf("usb-bus.%d", i);
+
+        object_property_set_bool(OBJECT(&s->ehci[i]), "companion-enable", true,
+                                 &error_abort);
+        object_property_set_str(OBJECT(&s->ohci[i]), "masterbus", bus,
+                                &error_abort);
+        object_property_set_uint(OBJECT(&s->ohci[i]), "num-ports",
+                                 RK3588_USB2_PORTS, &error_abort);
+        if (!rk3588_realize_dev(s, &s->ehci[i], base,
+                                RK3588_USB2_IRQ + i * 3, errp) ||
+            !rk3588_realize_dev(s, &s->ohci[i], base + RK3588_USB2_OHCI,
+                                RK3588_USB2_IRQ + i * 3 + 1, errp)) {
+            return false;
+        }
+    }
+
+    for (int i = 0; i < RK3588_NUM_USB3S; i++) {
+        DeviceState *xhci = DEVICE(&s->usb3[i].sysbus_xhci);
+
+        /* The hardware has one port each, more avoid having to add hubs */
+        qdev_prop_set_uint32(xhci, "p2", 4);
+        qdev_prop_set_uint32(xhci, "p3", 4);
+        qdev_prop_set_uint32(xhci, "slots", 64);
+        if (!rk3588_realize_dev(s, &s->usb3[i],
+                                RK3588_USB3_BASE + i * RK3588_USB3_STRIDE,
+                                -1, errp) ||
+            !rk3588_realize_dev(s, &s->usbdp_phy[i],
+                                RK3588_USBDP_PHY_BASE + i * 0x10000,
+                                -1, errp)) {
+            return false;
+        }
+        sysbus_connect_irq(SYS_BUS_DEVICE(xhci), 0,
+                           qdev_get_gpio_in(gic, RK3588_USB3_IRQ + i));
+    }
+    return true;
+}
+
 static void rk3588_realize(DeviceState *dev, Error **errp)
 {
     RK3588State *s = RK3588(dev);
@@ -512,7 +580,7 @@ static void rk3588_realize(DeviceState *dev, Error **errp)
         return;
     }
 
-    if (!rk3588_realize_display(s, errp)) {
+    if (!rk3588_realize_display(s, errp) || !rk3588_realize_usb(s, errp)) {
         return;
     }
     for (i = 0; i < RK3588_NUM_DMACS; i++) {

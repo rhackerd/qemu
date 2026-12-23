@@ -17,10 +17,14 @@
 #include "hw/intc/arm_gicv3_common.h"
 #include "hw/misc/rk3588_rng.h"
 #include "hw/misc/rk3588_sysctl.h"
+#include "hw/misc/rk3588_usbdp_phy.h"
 #include "hw/sd/dw_mshc.h"
 #include "hw/sd/rockchip_dwcmshc.h"
 #include "hw/ssi/rockchip_spi.h"
 #include "hw/timer/rockchip_timer.h"
+#include "hw/usb/hcd-dwc3.h"
+#include "hw/usb/hcd-ehci.h"
+#include "hw/usb/hcd-ohci.h"
 #include "hw/watchdog/dw_wdt.h"
 #include "qom/object.h"
 #include "target/arm/cpu.h"
@@ -44,6 +48,8 @@ enum {
     RK3588_NUM_HDPTX_PHYS = 2,
     RK3588_NUM_SPIS = 5,
     RK3588_NUM_UARTS = 10,
+    RK3588_NUM_USB2_HOSTS = 2,
+    RK3588_NUM_USB3S = 2,
     /* Shared peripheral interrupts */
     RK3588_NUM_SPI_IRQS = 480,
 };
@@ -73,6 +79,10 @@ struct RK3588State {
     OrIRQState vop_irq;
     DwHdmiQpState hdmi0;
     RK3588HdptxPhyState hdptx_phy[RK3588_NUM_HDPTX_PHYS];
+    EHCISysBusState ehci[RK3588_NUM_USB2_HOSTS];
+    OHCISysBusState ohci[RK3588_NUM_USB2_HOSTS];
+    USBDWC3 usb3[RK3588_NUM_USB3S];
+    RK3588UsbdpPhyState usbdp_phy[RK3588_NUM_USB3S];
     DeviceState *dmac[RK3588_NUM_DMACS];
     MemoryRegion dmac_id[RK3588_NUM_DMACS];
     OrIRQState dmac_irq[RK3588_NUM_DMACS];

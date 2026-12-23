@@ -652,6 +652,12 @@ fail:
     return -1;
 }
 
+static bool arm_elf_after_firmware(const struct arm_boot_info *info)
+{
+    return info->elf_after_firmware && !info->is_linux &&
+           info->kernel_filename && !info->firmware_loaded;
+}
+
 static void do_cpu_reset(void *opaque)
 {
     ARMCPU *cpu = opaque;
@@ -665,6 +671,11 @@ static void do_cpu_reset(void *opaque)
             int i;
             /* Jump to the entry point.  */
             uint64_t entry = info->entry;
+
+            if (arm_elf_after_firmware(info)) {
+                arm_emulate_firmware_reset(cs, 2);
+                env->xregs[0] = have_dtb(info) ? info->dtb_start : 0;
+            }
 
             switch (info->endianness) {
             case ARM_ENDIANNESS_LE:
@@ -1244,7 +1255,8 @@ void arm_load_kernel(ARMCPU *cpu, MachineState *ms, struct arm_boot_info *info)
         boot_el = 1;
     }
     /* ...except that if we're booting Linux we adjust the EL we boot into */
-    if (info->is_linux && !info->secure_boot) {
+    if ((info->is_linux && !info->secure_boot) ||
+        arm_elf_after_firmware(info)) {
         boot_el = arm_feature(env, ARM_FEATURE_EL2) ? 2 : 1;
     }
 

@@ -107,6 +107,11 @@ struct arm_boot_info {
     hwaddr initrd_start;
     hwaddr initrd_size;
     hwaddr entry;
+    /*
+     * Start ELF kernels like firmware would, in EL2 and with the address of the
+     * device tree in x0, instead of in the highest exception level.
+     */
+    bool elf_after_firmware;
 
     /* Boot firmware has been loaded, typically at address 0, with -bios or
      * -pflash. It also implies that fw_cfg_find() will succeed.

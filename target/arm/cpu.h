@@ -1051,6 +1051,14 @@ struct ArchCPU {
      */
     uint32_t psci_conduit;
 
+    /*
+     * Optional hook which sees all calls through the PSCI conduit first, for
+     * boards that emulate more of their firmware than just PSCI.
+     * Returns true if the call was handled and the result registers are set.
+     */
+    bool (*firmware_call)(ARMCPU *cpu, void *opaque);
+    void *firmware_call_opaque;
+
     /* For v8M, initial value of the Secure VTOR */
     uint32_t init_svtor;
     /* For v8M, initial value of the Non-secure VTOR */

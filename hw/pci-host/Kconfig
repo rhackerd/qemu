@@ -113,3 +113,7 @@ config GT64120
     select PCI
     select EMPTY_SLOT
     select I8259
+
+config PCI_EXPRESS_RK3588
+    bool
+    select PCI_EXPRESS

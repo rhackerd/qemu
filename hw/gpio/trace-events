@@ -57,3 +57,7 @@ allwinner_gpio_set(const char *port, int line, int level) "[%s:%d] <- %d"
 allwinner_gpio_read(const char *reg, uint32_t value) "[%s] -> 0x%" PRIx32
 allwinner_gpio_write(const char *reg, uint32_t value) "[%s] <- 0x%" PRIx32
 allwinner_gpio_out_pin(const char *reg, uint32_t pin, uint32_t value) "[%s.%d] <- 0x%" PRIx32
+
+# rockchip_gpio.c
+rockchip_gpio_read(const char *id, uint64_t offset, uint32_t val) "%s offset 0x%" PRIx64 " val 0x%x"
+rockchip_gpio_write(const char *id, uint64_t offset, uint64_t val) "%s offset 0x%" PRIx64 " val 0x%" PRIx64

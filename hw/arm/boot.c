@@ -936,7 +936,13 @@ static void arm_setup_direct_kernel_boot(ARMCPU *cpu,
          * If there is still some room left at the base of RAM, try and put
          * the DTB there like we do for images loaded with -bios or -pflash.
          */
-        if (image_low_addr > info->loader_start
+        if (info->elf_after_firmware) {
+            /*
+             * The start of RAM belongs to the firmware, and address 0 would
+             * look like there is no DTB: put it behind the kernel instead.
+             */
+            info->dtb_start = QEMU_ALIGN_UP(image_high_addr, 2 * MiB);
+        } else if (image_low_addr > info->loader_start
             || image_high_addr < info->loader_start) {
             /*
              * Set image_low_addr as address limit for arm_load_dtb if it may be

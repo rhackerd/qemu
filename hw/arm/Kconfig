@@ -621,6 +621,7 @@ config RK3588
     select HYM8563
     select OR_IRQ
     select PL330
+    select RK3588_DISPLAY
     select RK3X_I2C
     select ROCKCHIP_DWCMSHC
     select ROCKCHIP_GPIO

@@ -10,6 +10,8 @@
 #include "hw/core/sysbus.h"
 #include "hw/cpu/cluster.h"
 #include "hw/core/or-irq.h"
+#include "hw/display/dw_hdmi_qp.h"
+#include "hw/display/rk3588_vop2.h"
 #include "hw/gpio/rockchip_gpio.h"
 #include "hw/i2c/rk3x_i2c.h"
 #include "hw/intc/arm_gicv3_common.h"
@@ -38,7 +40,8 @@ enum {
     RK3588_NUM_DMACS = 3,
     RK3588_NUM_GPIOS = 5,
     RK3588_NUM_I2CS = 9,
-    RK3588_NUM_GRFS = 20,
+    RK3588_NUM_GRFS = 18,
+    RK3588_NUM_HDPTX_PHYS = 2,
     RK3588_NUM_SPIS = 5,
     RK3588_NUM_UARTS = 10,
     /* Shared peripheral interrupts */
@@ -65,6 +68,11 @@ struct RK3588State {
     Rk3xI2CState i2c[RK3588_NUM_I2CS];
     DwWdtState wdt;
     RK3588RngState rng;
+    RK3588Vop2State vop;
+    RockchipIommuState vop_mmu[RK3588_VOP2_NUM_AXI];
+    OrIRQState vop_irq;
+    DwHdmiQpState hdmi0;
+    RK3588HdptxPhyState hdptx_phy[RK3588_NUM_HDPTX_PHYS];
     DeviceState *dmac[RK3588_NUM_DMACS];
     MemoryRegion dmac_id[RK3588_NUM_DMACS];
     OrIRQState dmac_irq[RK3588_NUM_DMACS];

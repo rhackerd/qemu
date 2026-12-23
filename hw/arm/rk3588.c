@@ -41,6 +41,13 @@
 #define RK3588_SRAM1_SIZE       0x100000
 #define RK3588_SRAM2_BASE       0xff001000
 #define RK3588_SRAM2_SIZE       0xef000
+#define RK3588_VOP_BASE         0xfdd90000
+#define RK3588_VOP_MMU_BASE     0xfdd97e00
+#define RK3588_VOP_IRQ          156
+#define RK3588_HDMI0_BASE       0xfde80000
+#define RK3588_HDMI0_IRQ        172
+#define RK3588_HDPTX_BASE       0xfed60000
+#define RK3588_HDPTX_GRF_BASE   0xfd5e0000
 #define RK3588_IO_BASE          0xf0000000
 #define RK3588_IO_SIZE          0x10000000
 #define RK3588_PCIE_DBI_BASE    0xa40000000ULL
@@ -58,9 +65,12 @@ static const struct {
     const char *name;
     hwaddr addr;
     uint32_t size;
+    uint32_t status_offset;
+    uint32_t status_value;
 } rk3588_grfs[RK3588_NUM_GRFS] = {
     { "pmu1grf",        0xfd58a000, 0x2000 },
-    { "sys-grf",        0xfd58c000, 0x1000 },
+    /* SOC_STATUS1: a monitor is plugged into HDMI0 */
+    { "sys-grf",        0xfd58c000, 0x1000, 0x384, 1 << 16 },
     { "vop-grf",        0xfd5a4000, 0x2000 },
     { "vo0-grf",        0xfd5a6000, 0x2000 },
     { "vo1-grf",        0xfd5a8000, 0x4000 },
@@ -75,8 +85,6 @@ static const struct {
     { "usb2phy1-grf",   0xfd5d4000, 0x4000 },
     { "usb2phy2-grf",   0xfd5d8000, 0x4000 },
     { "usb2phy3-grf",   0xfd5dc000, 0x4000 },
-    { "hdptxphy0-grf",  0xfd5e0000, 0x4000 },
-    { "hdptxphy1-grf",  0xfd5e4000, 0x4000 },
     { "ioc",            0xfd5f0000, 0x10000 },
     { "pcie30phy-grf",  0xfd5b8000, 0x4000 },
 };
@@ -184,6 +192,21 @@ static void rk3588_init(Object *obj)
     object_initialize_child(obj, "wdt", &s->wdt, TYPE_DW_WDT);
     object_initialize_child(obj, "rng", &s->rng, TYPE_RK3588_RNG);
 
+    object_initialize_child(obj, "vop", &s->vop, TYPE_RK3588_VOP2);
+    object_initialize_child(obj, "vop-irq", &s->vop_irq, TYPE_OR_IRQ);
+    object_initialize_child(obj, "hdmi0", &s->hdmi0, TYPE_DW_HDMI_QP);
+    for (i = 0; i < RK3588_VOP2_NUM_AXI; i++) {
+        g_autofree char *name = g_strdup_printf("vop-mmu%d", i);
+
+        object_initialize_child(obj, name, &s->vop_mmu[i],
+                                TYPE_ROCKCHIP_IOMMU);
+    }
+    for (i = 0; i < RK3588_NUM_HDPTX_PHYS; i++) {
+        g_autofree char *name = g_strdup_printf("hdptx-phy%d", i);
+
+        object_initialize_child(obj, name, &s->hdptx_phy[i],
+                                TYPE_RK3588_HDPTX_PHY);
+    }
     for (i = 0; i < RK3588_NUM_I2CS; i++) {
         g_autofree char *name = g_strdup_printf("i2c%d", i);
 
@@ -398,6 +421,49 @@ static void rk3588_reset_exit(Object *obj, ResetType type)
     }
 }
 
+static bool rk3588_realize_display(RK3588State *s, Error **errp)
+{
+    DeviceState *orgate = DEVICE(&s->vop_irq);
+
+    /* The video output processor and its two MMUs share one interrupt */
+    object_property_set_int(OBJECT(orgate), "num-lines",
+                            RK3588_VOP2_NUM_AXI + 1, &error_abort);
+    if (!qdev_realize(orgate, NULL, errp)) {
+        return false;
+    }
+    qdev_connect_gpio_out(orgate, 0,
+                          qdev_get_gpio_in(DEVICE(&s->gic), RK3588_VOP_IRQ));
+
+    for (int i = 0; i < RK3588_VOP2_NUM_AXI; i++) {
+        g_autofree char *link = g_strdup_printf("dma%d", i);
+
+        if (!rk3588_realize_dev(s, &s->vop_mmu[i],
+                                RK3588_VOP_MMU_BASE + i * 0x100, -1, errp)) {
+            return false;
+        }
+        sysbus_connect_irq(SYS_BUS_DEVICE(&s->vop_mmu[i]), 0,
+                           qdev_get_gpio_in(orgate, i + 1));
+        object_property_set_link(OBJECT(&s->vop), link,
+                                 OBJECT(&s->vop_mmu[i].dma), &error_abort);
+    }
+    if (!rk3588_realize_dev(s, &s->vop, RK3588_VOP_BASE, -1, errp)) {
+        return false;
+    }
+    sysbus_connect_irq(SYS_BUS_DEVICE(&s->vop), 0,
+                       qdev_get_gpio_in(orgate, 0));
+
+    for (int i = 0; i < RK3588_NUM_HDPTX_PHYS; i++) {
+        if (!rk3588_realize_dev(s, &s->hdptx_phy[i],
+                                RK3588_HDPTX_BASE + i * 0x10000, -1, errp)) {
+            return false;
+        }
+        sysbus_mmio_map(SYS_BUS_DEVICE(&s->hdptx_phy[i]), 1,
+                        RK3588_HDPTX_GRF_BASE + i * 0x4000);
+    }
+    return rk3588_realize_dev(s, &s->hdmi0, RK3588_HDMI0_BASE,
+                              RK3588_HDMI0_IRQ, errp);
+}
+
 static void rk3588_realize(DeviceState *dev, Error **errp)
 {
     RK3588State *s = RK3588(dev);
@@ -446,6 +512,9 @@ static void rk3588_realize(DeviceState *dev, Error **errp)
         return;
     }
 
+    if (!rk3588_realize_display(s, errp)) {
+        return;
+    }
     for (i = 0; i < RK3588_NUM_DMACS; i++) {
         if (!rk3588_realize_dmac(s, i, errp)) {
             return;
@@ -460,6 +529,10 @@ static void rk3588_realize(DeviceState *dev, Error **errp)
 
     for (i = 0; i < RK3588_NUM_GRFS; i++) {
         qdev_prop_set_uint32(DEVICE(&s->grf[i]), "size", rk3588_grfs[i].size);
+        qdev_prop_set_uint32(DEVICE(&s->grf[i]), "status-offset",
+                             rk3588_grfs[i].status_offset);
+        qdev_prop_set_uint32(DEVICE(&s->grf[i]), "status-value",
+                             rk3588_grfs[i].status_value);
         if (!rk3588_realize_dev(s, &s->grf[i], rk3588_grfs[i].addr, -1,
                                 errp)) {
             return;

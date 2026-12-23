@@ -81,6 +81,51 @@ static bool rk3588_pmu_mem_off(RK3588PmuState *s, const RK3588PowerDomain *d)
            (s->regs[(PMU_MEM_PWR_GATE_CON0 + d->pwr_offset) / 4] & d->pwr);
 }
 
+static bool rk3588_pmu_bus_idle(RK3588PmuState *s, const RK3588PowerDomain *d)
+{
+    uint32_t req = s->regs[(PMU_BUS_IDLE_REQ0 + d->req_offset) / 4];
+
+    return d->req && (req & d->req) == d->req;
+}
+
+static const RK3588PowerDomain *rk3588_pmu_find(const char *name)
+{
+    for (int i = 0; i < ARRAY_SIZE(rk3588_domains); i++) {
+        if (!strcmp(rk3588_domains[i].name, name)) {
+            return &rk3588_domains[i];
+        }
+    }
+    g_assert_not_reached();
+}
+
+bool rk3588_pmu_domain_is_off(RK3588PmuState *s, const char *name,
+                              uint32_t *offset, uint32_t *bit)
+{
+    const RK3588PowerDomain *d = rk3588_pmu_find(name);
+
+    *offset = PMU_PWR_GATE_CON0 + d->pwr_offset;
+    *bit = d->pwr;
+    return rk3588_pmu_domain_off(s, d);
+}
+
+bool rk3588_pmu_domain_is_idle(RK3588PmuState *s, const char *name)
+{
+    return rk3588_pmu_bus_idle(s, rk3588_pmu_find(name));
+}
+
+const char *rk3588_pmu_domain_off_without_idle(RK3588PmuState *s)
+{
+    for (int i = 0; i < ARRAY_SIZE(rk3588_domains); i++) {
+        const RK3588PowerDomain *d = &rk3588_domains[i];
+
+        if (d->req && rk3588_pmu_domain_off(s, d) &&
+            !rk3588_pmu_bus_idle(s, d)) {
+            return d->name;
+        }
+    }
+    return NULL;
+}
+
 static uint64_t rk3588_pmu_read(void *opaque, hwaddr offset, unsigned size)
 {
     RK3588PmuState *s = opaque;
@@ -92,9 +137,8 @@ static uint64_t rk3588_pmu_read(void *opaque, hwaddr offset, unsigned size)
     case PMU_BUS_IDLE_ST:
         for (i = 0; i < ARRAY_SIZE(rk3588_domains); i++) {
             const RK3588PowerDomain *d = &rk3588_domains[i];
-            uint32_t req = s->regs[(PMU_BUS_IDLE_REQ0 + d->req_offset) / 4];
 
-            if (d->req && (req & d->req) == d->req) {
+            if (rk3588_pmu_bus_idle(s, d)) {
                 val |= d->idle;
             }
         }

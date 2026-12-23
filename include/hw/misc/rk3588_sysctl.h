@@ -26,13 +26,32 @@ static inline uint32_t rockchip_hiword_update(uint32_t old, uint32_t val)
 OBJECT_DECLARE_SIMPLE_TYPE(RK3588CruState, RK3588_CRU)
 
 #define RK3588_CRU_SIZE     0x5c000
+#define RK3588_CRU_NUM_PLLS 9
 
 struct RK3588CruState {
     SysBusDevice parent_obj;
 
     MemoryRegion iomem;
     uint32_t regs[RK3588_CRU_SIZE / 4];
+    /* When the PLLs will have locked, in virtual time */
+    int64_t pll_lock_time[RK3588_CRU_NUM_PLLS];
 };
+
+typedef struct RK3588PllInfo {
+    const char *name;
+    uint32_t offset;
+    uint32_t mode_offset;
+    bool powered;
+    /* Its output is used, not the crystal */
+    bool selected;
+    /* It can lock with these settings */
+    bool valid;
+    unsigned m, p;
+    unsigned vco_mhz;
+} RK3588PllInfo;
+
+/* Returns false if there is no PLL @n. */
+bool rk3588_cru_get_pll(RK3588CruState *s, unsigned n, RK3588PllInfo *pll);
 
 /* Power management unit: power domains */
 #define TYPE_RK3588_PMU "rk3588-pmu"
@@ -46,6 +65,17 @@ struct RK3588PmuState {
     MemoryRegion iomem;
     uint32_t regs[RK3588_PMU_SIZE / 4];
 };
+
+/*
+ * Returns true if the power domain @name is off, and always the register offset
+ * and the bit that control it.
+ */
+bool rk3588_pmu_domain_is_off(RK3588PmuState *s, const char *name,
+                              uint32_t *offset, uint32_t *bit);
+/* Returns true if the bus of the power domain @name was told to be idle. */
+bool rk3588_pmu_domain_is_idle(RK3588PmuState *s, const char *name);
+/* Returns a domain which is off without an idle request, or NULL. */
+const char *rk3588_pmu_domain_off_without_idle(RK3588PmuState *s);
 
 /* General register file: plain storage with write-mask semantics */
 #define TYPE_ROCKCHIP_GRF "rockchip-grf"

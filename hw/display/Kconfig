@@ -29,6 +29,11 @@ config IMX6UL_LCDIF
     bool
     select FRAMEBUFFER
 
+config RK3588_DISPLAY
+    bool
+    select I2C
+    select DDC
+
 config SII9022
     bool
     depends on I2C

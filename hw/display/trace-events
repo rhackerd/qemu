@@ -227,3 +227,14 @@ apple_gfx_iosfc_unmap_memory(void *a, void *b, void *c, void *d, void *e, void *
 apple_gfx_iosfc_unmap_memory_region(void* mem, void *region) "unmapping @ %p from memory region %p"
 apple_gfx_iosfc_raise_irq(uint32_t vector) "vector=0x%x"
 
+
+# dw_hdmi_qp.c
+dw_hdmi_qp_ddc(uint8_t slave, uint8_t reg, uint32_t op, bool ok) "slave 0x%x reg 0x%x op 0x%x ok %d"
+
+# rk3588_vop2.c
+rk3588_vop2_read(uint64_t offset, uint32_t val) "offset 0x%" PRIx64 " val 0x%x"
+rk3588_vop2_write(uint64_t offset, uint64_t val) "offset 0x%" PRIx64 " val 0x%" PRIx64
+rk3588_vop2_mode(int vp, int width, int height) "video port %d: %dx%d"
+
+# rockchip_iommu.c
+rockchip_iommu_fault(uint64_t addr, int flag) "addr 0x%" PRIx64 " access %d"

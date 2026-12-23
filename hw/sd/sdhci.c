@@ -352,6 +352,21 @@ static void sdhci_data_transfer(void *opaque);
 
 #define BLOCK_SIZE_MASK (4 * KiB - 1)
 
+/* Which command, if any, the controller issues by itself for a transfer */
+static uint8_t sdhci_auto_cmd(SDHCIState *s)
+{
+    bool acmd12 = s->trnmod & SDHC_TRNS_ACMD12;
+    bool acmd23 = (s->trnmod & SDHC_TRNS_ACMD23) &&
+                  s->sd_spec_version >= 3 &&
+                  !(s->quirks & SDHCI_QUIRK_NO_ACMD23);
+
+    if (acmd12 && acmd23) {
+        /* Auto CMD Auto Select */
+        acmd23 = FIELD_EX32(s->hostctl2, SDHC_HOSTCTL2, CMD23_ENA);
+    }
+    return acmd23 ? 23 : acmd12 ? 12 : 0;
+}
+
 static void sdhci_send_command(SDHCIState *s)
 {
     SDRequest request;
@@ -361,6 +376,27 @@ static void sdhci_send_command(SDHCIState *s)
 
     s->errintsts = 0;
     s->acmd12errsts = 0;
+
+    if ((s->cmdreg & SDHC_CMD_DATA_PRESENT) && sdhci_auto_cmd(s) == 23) {
+        /* The block count comes from Argument 2, which shares SDMASYSAD */
+        request.cmd = 23;
+        request.arg = s->sdmasysad;
+        trace_sdhci_send_command(request.cmd, request.arg);
+        rlen = sdbus_do_command(&s->sdbus, &request, response,
+                                sizeof(response));
+        if (rlen != 4) {
+            /* The main command is not issued when Auto CMD23 fails */
+            trace_sdhci_error("timeout waiting for Auto CMD23 response");
+            s->acmd12errsts |= R_SDHC_ACMD12ERRSTS_TIMEOUT_ERR_MASK;
+            if (s->errintstsen & SDHC_EISEN_CMD12ERR) {
+                s->errintsts |= SDHC_EIS_CMD12ERR;
+                s->norintsts |= SDHC_NIS_ERR;
+            }
+            sdhci_update_irq(s);
+            return;
+        }
+    }
+
     request.cmd = s->cmdreg >> 8;
     request.arg = s->argument;
 
@@ -412,7 +448,7 @@ static void sdhci_send_command(SDHCIState *s)
 static void sdhci_end_transfer(SDHCIState *s)
 {
     /* Automatically send CMD12 to stop transfer if AutoCMD12 enabled */
-    if ((s->trnmod & SDHC_TRNS_ACMD12) != 0) {
+    if (sdhci_auto_cmd(s) == 12) {
         SDRequest request;
         uint8_t response[16];
         size_t rlen;
@@ -1337,7 +1373,9 @@ sdhci_write(void *opaque, hwaddr offset, uint64_t val, unsigned size)
             mask |= 0xffff;
         }
 
-        MASKED_WRITE(s->trnmod, mask, value & SDHC_TRNMOD_MASK);
+        MASKED_WRITE(s->trnmod, mask,
+                     value & (s->sd_spec_version >= 3 ? SDHC_TRNMOD_MASK_V3 :
+                                                        SDHC_TRNMOD_MASK));
         MASKED_WRITE(s->cmdreg, mask >> 16, value >> 16);
 
         /* Writing to the upper byte of CMDREG triggers SD command generation */
@@ -2013,7 +2051,7 @@ static void fsl_esdhc_be_init(Object *obj)
     DeviceState *dev = DEVICE(obj);
 
     s->io_ops = &esdhc_mmio_be_ops;
-    s->quirks = SDHCI_QUIRK_NO_BUSY_IRQ;
+    s->quirks = SDHCI_QUIRK_NO_BUSY_IRQ | SDHCI_QUIRK_NO_ACMD23;
     qdev_prop_set_uint8(dev, "sd-spec-version", 2);
 }
 
@@ -2038,7 +2076,7 @@ static void fsl_esdhc_le_init(Object *obj)
     DeviceState *dev = DEVICE(obj);
 
     s->io_ops = &esdhc_mmio_le_ops;
-    s->quirks = SDHCI_QUIRK_NO_BUSY_IRQ;
+    s->quirks = SDHCI_QUIRK_NO_BUSY_IRQ | SDHCI_QUIRK_NO_ACMD23;
     qdev_prop_set_uint8(dev, "sd-spec-version", 2);
 }
 
@@ -2057,7 +2095,7 @@ usdhc_write(void *opaque, hwaddr offset, uint64_t val, unsigned size)
          * order to get where we started.
          *
          * Note that Auto CMD23 Enable bit is located in a wrong place
-         * on i.MX, but since it is not used by QEMU we do not care.
+         * on i.MX, so Auto CMD23 is disabled with a quirk.
          *
          * We don't want to call sdhci_write(.., SDHC_TRNMOD, ...)
          * here because it will result in a call to
@@ -2102,7 +2140,7 @@ static void imx_usdhc_init(Object *obj)
     DeviceState *dev = DEVICE(obj);
 
     s->io_ops = &usdhc_mmio_ops;
-    s->quirks = SDHCI_QUIRK_NO_BUSY_IRQ;
+    s->quirks = SDHCI_QUIRK_NO_BUSY_IRQ | SDHCI_QUIRK_NO_ACMD23;
     qdev_prop_set_uint8(dev, "sd-spec-version", 3);
 }
 

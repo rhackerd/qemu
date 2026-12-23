@@ -613,6 +613,23 @@ config FSL_IMX7
     select UNIMP
     select USB_CHIPIDEA
 
+config RK3588
+    bool
+    select ARM_GIC
+    select DW_MSHC
+    select ROCKCHIP_GPIO
+    select ROCKCHIP_SPI
+    select ROCKCHIP_TIMER
+    select SERIAL_MM
+    select UNIMP
+
+config ORANGEPI5_PLUS
+    bool
+    default y
+    depends on AARCH64
+    depends on TCG
+    select RK3588
+
 config FSL_IMX8MP
     bool
     imply I2C_DEVICES

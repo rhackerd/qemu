@@ -1,0 +1,62 @@
+/*
+ * Rockchip RK3588 SoC
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#ifndef HW_ARM_RK3588_H
+#define HW_ARM_RK3588_H
+
+#include "hw/core/sysbus.h"
+#include "hw/cpu/cluster.h"
+#include "hw/gpio/rockchip_gpio.h"
+#include "hw/intc/arm_gicv3_common.h"
+#include "hw/misc/rk3588_sysctl.h"
+#include "hw/sd/dw_mshc.h"
+#include "hw/ssi/rockchip_spi.h"
+#include "hw/timer/rockchip_timer.h"
+#include "qom/object.h"
+#include "target/arm/cpu.h"
+
+#define TYPE_RK3588 "rk3588"
+OBJECT_DECLARE_SIMPLE_TYPE(RK3588State, RK3588)
+
+/* DRAM below the peripherals, the rest continues at 4 GiB */
+#define RK3588_LOW_RAM_SIZE     0xf0000000ULL
+#define RK3588_HIGH_RAM_BASE    0x100000000ULL
+#define RK3588_MAX_RAM_SIZE     (32 * GiB)
+
+enum {
+    RK3588_NUM_LITTLE_CPUS = 4,
+    RK3588_NUM_BIG_CPUS = 4,
+    RK3588_NUM_CPUS = RK3588_NUM_LITTLE_CPUS + RK3588_NUM_BIG_CPUS,
+    RK3588_NUM_GPIOS = 5,
+    RK3588_NUM_GRFS = 20,
+    RK3588_NUM_SPIS = 5,
+    RK3588_NUM_UARTS = 10,
+    /* Shared peripheral interrupts */
+    RK3588_NUM_SPI_IRQS = 480,
+};
+
+struct RK3588State {
+    SysBusDevice parent_obj;
+
+    CPUClusterState little_cluster;
+    CPUClusterState big_cluster;
+    ARMCPU cpu[RK3588_NUM_CPUS];
+    GICv3State gic;
+
+    RK3588CruState cru;
+    RK3588PmuState pmu;
+    RK3588ScmiState scmi;
+    RockchipGrfState grf[RK3588_NUM_GRFS];
+    RockchipGpioState gpio[RK3588_NUM_GPIOS];
+    RockchipSpiState spi[RK3588_NUM_SPIS];
+    DwMshcState sdmmc;
+    RockchipTimerState timer;
+
+    MemoryRegion sram1;
+    MemoryRegion sram2;
+};
+
+#endif

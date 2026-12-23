@@ -1,0 +1,383 @@
+/*
+ * Rockchip RK3588 SoC
+ *
+ * Four Cortex-A55 and four Cortex-A76 cores with a GICv3. The memory map and
+ * the interrupt numbers follow the device tree in the Linux kernel.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#include "qemu/osdep.h"
+#include "qemu/module.h"
+#include "qemu/units.h"
+#include "qapi/error.h"
+#include "qobject/qlist.h"
+#include "hw/arm/bsa.h"
+#include "hw/arm/rk3588.h"
+#include "hw/char/serial-mm.h"
+#include "hw/core/boards.h"
+#include "hw/core/qdev-properties.h"
+#include "hw/misc/unimp.h"
+#include "system/address-spaces.h"
+#include "system/system.h"
+#include "target/arm/kvm-consts.h"
+
+#define RK3588_GICD_BASE        0xfe600000
+#define RK3588_GICR_BASE        0xfe680000
+#define RK3588_CRU_BASE         0xfd7c0000
+#define RK3588_PMU_BASE         0xfd8d8000
+#define RK3588_SDMMC_BASE       0xfe2c0000
+#define RK3588_SDMMC_IRQ        203
+#define RK3588_TIMER0_BASE      0xfeae0000
+#define RK3588_TIMER0_IRQ       289
+#define RK3588_SRAM1_BASE       0xfd600000
+#define RK3588_SRAM1_SIZE       0x100000
+#define RK3588_SRAM2_BASE       0xff001000
+#define RK3588_SRAM2_SIZE       0xef000
+#define RK3588_IO_BASE          0xf0000000
+#define RK3588_IO_SIZE          0x10000000
+#define RK3588_CNTFRQ           24000000
+
+/* SMC Calling Convention */
+#define SMCCC_VERSION           0x80000000
+#define SMCCC_VERSION_1_1       0x10001
+
+/* The console of all boards, connected to the first serial port of QEMU */
+#define RK3588_CONSOLE_UART     2
+
+static const struct {
+    const char *name;
+    hwaddr addr;
+    uint32_t size;
+} rk3588_grfs[RK3588_NUM_GRFS] = {
+    { "pmu1grf",        0xfd58a000, 0x2000 },
+    { "sys-grf",        0xfd58c000, 0x1000 },
+    { "vop-grf",        0xfd5a4000, 0x2000 },
+    { "vo0-grf",        0xfd5a6000, 0x2000 },
+    { "vo1-grf",        0xfd5a8000, 0x4000 },
+    { "usb-grf",        0xfd5ac000, 0x4000 },
+    { "php-grf",        0xfd5b0000, 0x1000 },
+    { "pipe-phy0-grf",  0xfd5bc000, 0x1000 },
+    { "pipe-phy1-grf",  0xfd5c0000, 0x1000 },
+    { "pipe-phy2-grf",  0xfd5c4000, 0x1000 },
+    { "usbdpphy0-grf",  0xfd5c8000, 0x4000 },
+    { "usbdpphy1-grf",  0xfd5cc000, 0x4000 },
+    { "usb2phy0-grf",   0xfd5d0000, 0x4000 },
+    { "usb2phy1-grf",   0xfd5d4000, 0x4000 },
+    { "usb2phy2-grf",   0xfd5d8000, 0x4000 },
+    { "usb2phy3-grf",   0xfd5dc000, 0x4000 },
+    { "hdptxphy0-grf",  0xfd5e0000, 0x4000 },
+    { "hdptxphy1-grf",  0xfd5e4000, 0x4000 },
+    { "ioc",            0xfd5f0000, 0x10000 },
+    { "pcie30phy-grf",  0xfd5b8000, 0x4000 },
+};
+
+static const struct {
+    hwaddr addr;
+    int irq;
+} rk3588_uarts[RK3588_NUM_UARTS] = {
+    { 0xfd890000, 331 },
+    { 0xfeb40000, 332 },
+    { 0xfeb50000, 333 },
+    { 0xfeb60000, 334 },
+    { 0xfeb70000, 335 },
+    { 0xfeb80000, 336 },
+    { 0xfeb90000, 337 },
+    { 0xfeba0000, 338 },
+    { 0xfebb0000, 339 },
+    { 0xfebc0000, 340 },
+}, rk3588_gpios[RK3588_NUM_GPIOS] = {
+    { 0xfd8a0000, 277 },
+    { 0xfec20000, 278 },
+    { 0xfec30000, 279 },
+    { 0xfec40000, 280 },
+    { 0xfec50000, 281 },
+}, rk3588_spis[RK3588_NUM_SPIS] = {
+    { 0xfeb00000, 326 },
+    { 0xfeb10000, 327 },
+    { 0xfeb20000, 328 },
+    { 0xfeb30000, 329 },
+    { 0xfecb0000, 330 },
+};
+
+/* The parts of the EL3 firmware which QEMU's PSCI implementation lacks */
+static bool rk3588_firmware_call(ARMCPU *cpu, void *opaque)
+{
+    RK3588State *s = opaque;
+    CPUARMState *env = &cpu->env;
+
+    if (!is_a64(env)) {
+        return false;
+    }
+
+    switch ((uint32_t)env->xregs[0]) {
+    case QEMU_PSCI_1_0_FN_PSCI_FEATURES:
+        /* Tells the guest that it may ask for the SMCCC version. */
+        if ((uint32_t)env->xregs[1] != SMCCC_VERSION) {
+            return false;
+        }
+        env->xregs[0] = 0;
+        return true;
+    case SMCCC_VERSION:
+        env->xregs[0] = SMCCC_VERSION_1_1;
+        return true;
+    case RK3588_SCMI_SMC_ID:
+        rk3588_scmi_process(&s->scmi);
+        env->xregs[0] = 0;
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void rk3588_init(Object *obj)
+{
+    RK3588State *s = RK3588(obj);
+    int i;
+
+    object_initialize_child(obj, "little-cluster", &s->little_cluster,
+                            TYPE_CPU_CLUSTER);
+    qdev_prop_set_uint32(DEVICE(&s->little_cluster), "cluster-id", 0);
+
+    object_initialize_child(obj, "gic", &s->gic, gicv3_class_name());
+    object_initialize_child(obj, "cru", &s->cru, TYPE_RK3588_CRU);
+    object_initialize_child(obj, "pmu", &s->pmu, TYPE_RK3588_PMU);
+    object_initialize_child(obj, "scmi", &s->scmi, TYPE_RK3588_SCMI);
+    object_initialize_child(obj, "sdmmc", &s->sdmmc, TYPE_DW_MSHC);
+    object_initialize_child(obj, "timer0", &s->timer, TYPE_ROCKCHIP_TIMER);
+
+    for (i = 0; i < RK3588_NUM_GRFS; i++) {
+        object_initialize_child(obj, rk3588_grfs[i].name, &s->grf[i],
+                                TYPE_ROCKCHIP_GRF);
+    }
+    for (i = 0; i < RK3588_NUM_GPIOS; i++) {
+        g_autofree char *name = g_strdup_printf("gpio%d", i);
+
+        object_initialize_child(obj, name, &s->gpio[i], TYPE_ROCKCHIP_GPIO);
+    }
+    for (i = 0; i < RK3588_NUM_SPIS; i++) {
+        g_autofree char *name = g_strdup_printf("spi%d", i);
+
+        object_initialize_child(obj, name, &s->spi[i], TYPE_ROCKCHIP_SPI);
+    }
+}
+
+static bool rk3588_realize_cpus(RK3588State *s, unsigned num_cpus,
+                                Error **errp)
+{
+    /* A cluster without CPUs can not be realized, so only create it on demand */
+    if (num_cpus > RK3588_NUM_LITTLE_CPUS) {
+        object_initialize_child(OBJECT(s), "big-cluster", &s->big_cluster,
+                                TYPE_CPU_CLUSTER);
+        qdev_prop_set_uint32(DEVICE(&s->big_cluster), "cluster-id", 1);
+    }
+
+    for (int i = 0; i < num_cpus; i++) {
+        bool big = i >= RK3588_NUM_LITTLE_CPUS;
+        CPUClusterState *cluster = big ? &s->big_cluster : &s->little_cluster;
+        g_autofree char *name = g_strdup_printf("cpu%d", i);
+        Object *cpu = OBJECT(&s->cpu[i]);
+
+        object_initialize_child(OBJECT(cluster), name, &s->cpu[i],
+                                big ? ARM_CPU_TYPE_NAME("cortex-a76") :
+                                      ARM_CPU_TYPE_NAME("cortex-a55"));
+
+        /* DynamIQ: all cores share one cluster and differ in Aff1 */
+        object_property_set_int(cpu, "mp-affinity", i << ARM_AFF1_SHIFT,
+                                &error_abort);
+        object_property_set_int(cpu, "cntfrq", RK3588_CNTFRQ, &error_abort);
+        object_property_set_int(cpu, "reset-cbar", RK3588_GICD_BASE,
+                                &error_abort);
+        if (i) {
+            object_property_set_bool(cpu, "start-powered-off", true,
+                                     &error_abort);
+        }
+        s->cpu[i].firmware_call = rk3588_firmware_call;
+        s->cpu[i].firmware_call_opaque = s;
+    }
+
+    /* The clusters look for their CPUs when they get realized. */
+    if (!qdev_realize(DEVICE(&s->little_cluster), NULL, errp)) {
+        return false;
+    }
+    if (num_cpus > RK3588_NUM_LITTLE_CPUS &&
+        !qdev_realize(DEVICE(&s->big_cluster), NULL, errp)) {
+        return false;
+    }
+
+    for (int i = 0; i < num_cpus; i++) {
+        if (!qdev_realize(DEVICE(&s->cpu[i]), NULL, errp)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool rk3588_realize_gic(RK3588State *s, unsigned num_cpus, Error **errp)
+{
+    static const int timer_irqs[] = {
+        [GTIMER_PHYS] = ARCH_TIMER_NS_EL1_IRQ,
+        [GTIMER_VIRT] = ARCH_TIMER_VIRT_IRQ,
+        [GTIMER_HYP] = ARCH_TIMER_NS_EL2_IRQ,
+        [GTIMER_SEC] = ARCH_TIMER_S_EL1_IRQ,
+        [GTIMER_HYPVIRT] = ARCH_TIMER_NS_EL2_VIRT_IRQ,
+    };
+    SysBusDevice *sbd = SYS_BUS_DEVICE(&s->gic);
+    DeviceState *gic = DEVICE(&s->gic);
+    QList *redist_region_count = qlist_new();
+
+    qdev_prop_set_uint32(gic, "num-cpu", num_cpus);
+    qdev_prop_set_uint32(gic, "num-irq", RK3588_NUM_SPI_IRQS + GIC_INTERNAL);
+    /*
+     * Besides matching the hardware, two security states keep Linux from
+     * disabling its interrupts when a core enters a sleep state. Nothing
+     * would wake up the core otherwise.
+     */
+    qdev_prop_set_bit(gic, "has-security-extensions", true);
+    qlist_append_int(redist_region_count, num_cpus);
+    qdev_prop_set_array(gic, "redist-region-count", redist_region_count);
+    object_property_set_link(OBJECT(gic), "sysmem",
+                             OBJECT(get_system_memory()), &error_abort);
+    if (!sysbus_realize(sbd, errp)) {
+        return false;
+    }
+    sysbus_mmio_map(sbd, 0, RK3588_GICD_BASE);
+    sysbus_mmio_map(sbd, 1, RK3588_GICR_BASE);
+
+    for (int i = 0; i < num_cpus; i++) {
+        DeviceState *cpu = DEVICE(&s->cpu[i]);
+        int base = RK3588_NUM_SPI_IRQS + i * GIC_INTERNAL;
+
+        for (int j = 0; j < ARRAY_SIZE(timer_irqs); j++) {
+            qdev_connect_gpio_out(cpu, j,
+                                  qdev_get_gpio_in(gic, base + timer_irqs[j]));
+        }
+        qdev_connect_gpio_out_named(cpu, "gicv3-maintenance-interrupt", 0,
+                                    qdev_get_gpio_in(gic, base +
+                                                     ARCH_GIC_MAINT_IRQ));
+        qdev_connect_gpio_out_named(cpu, "pmu-interrupt", 0,
+                                    qdev_get_gpio_in(gic, base +
+                                                     VIRTUAL_PMU_IRQ));
+
+        sysbus_connect_irq(sbd, i, qdev_get_gpio_in(cpu, ARM_CPU_IRQ));
+        sysbus_connect_irq(sbd, i + num_cpus,
+                           qdev_get_gpio_in(cpu, ARM_CPU_FIQ));
+        sysbus_connect_irq(sbd, i + 2 * num_cpus,
+                           qdev_get_gpio_in(cpu, ARM_CPU_VIRQ));
+        sysbus_connect_irq(sbd, i + 3 * num_cpus,
+                           qdev_get_gpio_in(cpu, ARM_CPU_VFIQ));
+    }
+    return true;
+}
+
+/* Realize a device with one register block and at most one interrupt. */
+static bool rk3588_realize_dev(RK3588State *s, void *dev, hwaddr addr, int irq,
+                               Error **errp)
+{
+    SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
+
+    if (!sysbus_realize(sbd, errp)) {
+        return false;
+    }
+    sysbus_mmio_map(sbd, 0, addr);
+    if (irq >= 0) {
+        sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(DEVICE(&s->gic), irq));
+    }
+    return true;
+}
+
+static void rk3588_realize(DeviceState *dev, Error **errp)
+{
+    RK3588State *s = RK3588(dev);
+    MachineState *ms = MACHINE(qdev_get_machine());
+    MemoryRegion *sysmem = get_system_memory();
+    int i, port = 0;
+
+    if (ms->smp.cpus > RK3588_NUM_CPUS) {
+        error_setg(errp, "%s: at most %d CPUs are supported", TYPE_RK3588,
+                   RK3588_NUM_CPUS);
+        return;
+    }
+
+    if (!rk3588_realize_cpus(s, ms->smp.cpus, errp) ||
+        !rk3588_realize_gic(s, ms->smp.cpus, errp)) {
+        return;
+    }
+
+    /* Everything that is not modelled reads as zero */
+    create_unimplemented_device("rk3588-io", RK3588_IO_BASE, RK3588_IO_SIZE);
+
+    if (!memory_region_init_ram(&s->sram1, OBJECT(dev), "rk3588.sram1",
+                                RK3588_SRAM1_SIZE, errp) ||
+        !memory_region_init_ram(&s->sram2, OBJECT(dev), "rk3588.sram2",
+                                RK3588_SRAM2_SIZE, errp)) {
+        return;
+    }
+    memory_region_add_subregion(sysmem, RK3588_SRAM1_BASE, &s->sram1);
+    memory_region_add_subregion(sysmem, RK3588_SRAM2_BASE, &s->sram2);
+
+    if (!sysbus_realize(SYS_BUS_DEVICE(&s->scmi), errp) ||
+        !rk3588_realize_dev(s, &s->cru, RK3588_CRU_BASE, -1, errp) ||
+        !rk3588_realize_dev(s, &s->pmu, RK3588_PMU_BASE, -1, errp) ||
+        !rk3588_realize_dev(s, &s->sdmmc, RK3588_SDMMC_BASE, RK3588_SDMMC_IRQ,
+                            errp) ||
+        !rk3588_realize_dev(s, &s->timer, RK3588_TIMER0_BASE,
+                            RK3588_TIMER0_IRQ, errp)) {
+        return;
+    }
+
+    for (i = 0; i < RK3588_NUM_GRFS; i++) {
+        qdev_prop_set_uint32(DEVICE(&s->grf[i]), "size", rk3588_grfs[i].size);
+        if (!rk3588_realize_dev(s, &s->grf[i], rk3588_grfs[i].addr, -1,
+                                errp)) {
+            return;
+        }
+    }
+    for (i = 0; i < RK3588_NUM_GPIOS; i++) {
+        if (!rk3588_realize_dev(s, &s->gpio[i], rk3588_gpios[i].addr,
+                                rk3588_gpios[i].irq, errp)) {
+            return;
+        }
+    }
+    for (i = 0; i < RK3588_NUM_SPIS; i++) {
+        if (!rk3588_realize_dev(s, &s->spi[i], rk3588_spis[i].addr,
+                                rk3588_spis[i].irq, errp)) {
+            return;
+        }
+    }
+
+    /* The console comes first, followed by the other ports in order. */
+    for (i = -1; i < RK3588_NUM_UARTS; i++) {
+        int uart = i < 0 ? RK3588_CONSOLE_UART : i;
+
+        if (i == RK3588_CONSOLE_UART) {
+            continue;
+        }
+        serial_mm_init(sysmem, rk3588_uarts[uart].addr, 2,
+                       qdev_get_gpio_in(DEVICE(&s->gic),
+                                        rk3588_uarts[uart].irq),
+                       24000000 / 16, serial_hd(port++), DEVICE_LITTLE_ENDIAN);
+    }
+}
+
+static void rk3588_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+
+    dc->realize = rk3588_realize;
+    dc->desc = "Rockchip RK3588 SoC";
+    /* Uses serial_hd() and the machine's CPU topology */
+    dc->user_creatable = false;
+}
+
+static const TypeInfo rk3588_types[] = {
+    {
+        .name = TYPE_RK3588,
+        .parent = TYPE_SYS_BUS_DEVICE,
+        .instance_size = sizeof(RK3588State),
+        .instance_init = rk3588_init,
+        .class_init = rk3588_class_init,
+    },
+};
+
+DEFINE_TYPES(rk3588_types)

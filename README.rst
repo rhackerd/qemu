@@ -1,3 +1,20 @@
+===================================
+QEMU with an Orange Pi 5 Plus board
+===================================
+
+This is a modified version of QEMU 11.2.0, on the branch ``orangepi5-plus``. It
+adds the machine ``orangepi5-plus`` with the Rockchip RK3588 SoC. It is made to
+develop and debug `MoMiKernel <https://github.com/rhackerd/MoMiKernel>`_, and it
+boots Linux too. This is not an official version of QEMU.
+
+With ``-M orangepi5-plus,strict=on`` it explains the mistakes of a kernel in
+plain sentences, for example a device that is used while its clock is off.
+
+What is emulated, and how to use it:
+`docs/system/arm/orangepi5-plus.rst <docs/system/arm/orangepi5-plus.rst>`_
+
+The original README of QEMU follows.
+
 ===========
 QEMU README
 ===========

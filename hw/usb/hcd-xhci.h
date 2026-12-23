@@ -37,6 +37,8 @@ typedef struct XHCIEPContext XHCIEPContext;
 
 enum xhci_flags {
     XHCI_FLAG_ENABLE_STREAMS = 1,
+    /* The low half of ERSTBA has to be written last, as on DWC3 */
+    XHCI_FLAG_ERSTBA_HI_LO,
 };
 
 typedef enum TRBType {

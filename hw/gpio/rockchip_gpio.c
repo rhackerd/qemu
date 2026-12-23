@@ -37,9 +37,10 @@
 static uint32_t rockchip_gpio_raw_status(RockchipGpioState *s)
 {
     uint32_t level = ~(s->pin_level ^ s->int_polarity);
+    /* BOTHEDGE makes a pin edge triggered whatever INT_TYPE says */
+    uint32_t edge = s->int_type | s->int_bothedge;
 
-    return ((s->edge_status & s->int_type) | (level & ~s->int_type)) &
-           s->int_en;
+    return ((s->edge_status & edge) | (level & ~edge)) & s->int_en;
 }
 
 static void rockchip_gpio_update(RockchipGpioState *s)

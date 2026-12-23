@@ -32,7 +32,7 @@
 #define GPIO_EXT_PORT           0x70
 #define GPIO_VER_ID             0x78
 
-#define GPIO_VERSION            0x010219c8
+#define GPIO_VERSION            0x0101157c
 
 static uint32_t rockchip_gpio_raw_status(RockchipGpioState *s)
 {

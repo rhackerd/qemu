@@ -115,6 +115,23 @@ static void orangepi5_plus_init(MachineState *machine)
                      0);
     }
 
+    di = drive_get(IF_SD, 0, 1);
+    if (di) {
+        DeviceState *card = qdev_new(TYPE_EMMC);
+        BusState *bus = qdev_get_child_bus(DEVICE(&s->soc.emmc.sdhci),
+                                           "sd-bus");
+
+        qdev_prop_set_drive_err(card, "drive", blk_by_legacy_dinfo(di),
+                                &error_fatal);
+        qdev_realize_and_unref(card, bus, &error_fatal);
+    }
+
+    /* Voltage regulators of the big CPU clusters and the NPU, and the RTC */
+    i2c_slave_create_simple(s->soc.i2c[0].bus, "rk8602", 0x42);
+    i2c_slave_create_simple(s->soc.i2c[0].bus, "rk8602", 0x43);
+    i2c_slave_create_simple(s->soc.i2c[1].bus, "rk8602", 0x42);
+    i2c_slave_create_simple(s->soc.i2c[6].bus, "hym8563", 0x51);
+
     s->boot_info = (struct arm_boot_info) {
         .loader_start = 0,
         .board_id = -1,

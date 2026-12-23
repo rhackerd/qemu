@@ -16,6 +16,7 @@
 #include "hw/arm/rk3588.h"
 #include "hw/char/serial-mm.h"
 #include "hw/core/boards.h"
+#include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/unimp.h"
 #include "system/address-spaces.h"
@@ -28,6 +29,12 @@
 #define RK3588_PMU_BASE         0xfd8d8000
 #define RK3588_SDMMC_BASE       0xfe2c0000
 #define RK3588_SDMMC_IRQ        203
+#define RK3588_EMMC_BASE        0xfe2e0000
+#define RK3588_EMMC_IRQ         205
+#define RK3588_RNG_BASE         0xfe378000
+#define RK3588_RNG_IRQ          400
+#define RK3588_WDT_BASE         0xfeaf0000
+#define RK3588_WDT_IRQ          315
 #define RK3588_TIMER0_BASE      0xfeae0000
 #define RK3588_TIMER0_IRQ       289
 #define RK3588_SRAM1_BASE       0xfd600000
@@ -36,6 +43,8 @@
 #define RK3588_SRAM2_SIZE       0xef000
 #define RK3588_IO_BASE          0xf0000000
 #define RK3588_IO_SIZE          0x10000000
+#define RK3588_PCIE_DBI_BASE    0xa40000000ULL
+#define RK3588_PCIE_DBI_SIZE    0x1400000
 #define RK3588_CNTFRQ           24000000
 
 /* SMC Calling Convention */
@@ -98,6 +107,32 @@ static const struct {
     { 0xfeb20000, 328 },
     { 0xfeb30000, 329 },
     { 0xfecb0000, 330 },
+}, rk3588_i2cs[RK3588_NUM_I2CS] = {
+    { 0xfd880000, 317 },
+    { 0xfea90000, 318 },
+    { 0xfeaa0000, 319 },
+    { 0xfeab0000, 320 },
+    { 0xfeac0000, 321 },
+    { 0xfead0000, 322 },
+    { 0xfec80000, 323 },
+    { 0xfec90000, 324 },
+    { 0xfeca0000, 325 },
+};
+
+#define RK3588_DMAC_EVENTS      16
+#define RK3588_DMAC_PAGE        0x1000
+#define RK3588_DMAC_REQUESTS    32
+
+static const struct {
+    hwaddr addr;
+    int irq;
+    int abort_irq;
+    /* Receive requests of the UARTs */
+    int uart_rx[4];
+} rk3588_dmacs[RK3588_NUM_DMACS] = {
+    { 0xfea10000, 86, 87, { 7, 9, 11, 13 } },
+    { 0xfea30000, 88, 89, { 10, 12, 14, -1 } },
+    { 0xfed10000, 90, 91, { 8, 10, 12, -1 } },
 };
 
 /* The parts of the EL3 firmware which QEMU's PSCI implementation lacks */
@@ -145,6 +180,20 @@ static void rk3588_init(Object *obj)
     object_initialize_child(obj, "scmi", &s->scmi, TYPE_RK3588_SCMI);
     object_initialize_child(obj, "sdmmc", &s->sdmmc, TYPE_DW_MSHC);
     object_initialize_child(obj, "timer0", &s->timer, TYPE_ROCKCHIP_TIMER);
+    object_initialize_child(obj, "emmc", &s->emmc, TYPE_ROCKCHIP_DWCMSHC);
+    object_initialize_child(obj, "wdt", &s->wdt, TYPE_DW_WDT);
+    object_initialize_child(obj, "rng", &s->rng, TYPE_RK3588_RNG);
+
+    for (i = 0; i < RK3588_NUM_I2CS; i++) {
+        g_autofree char *name = g_strdup_printf("i2c%d", i);
+
+        object_initialize_child(obj, name, &s->i2c[i], TYPE_RK3X_I2C);
+    }
+    for (i = 0; i < RK3588_NUM_DMACS; i++) {
+        g_autofree char *name = g_strdup_printf("dmac%d-irq", i);
+
+        object_initialize_child(obj, name, &s->dmac_irq[i], TYPE_OR_IRQ);
+    }
 
     for (i = 0; i < RK3588_NUM_GRFS; i++) {
         object_initialize_child(obj, rk3588_grfs[i].name, &s->grf[i],
@@ -286,6 +335,69 @@ static bool rk3588_realize_dev(RK3588State *s, void *dev, hwaddr addr, int irq,
     return true;
 }
 
+static bool rk3588_realize_dmac(RK3588State *s, int n, Error **errp)
+{
+    DeviceState *gic = DEVICE(&s->gic);
+    DeviceState *dmac = qdev_new("pl330");
+    DeviceState *orgate = DEVICE(&s->dmac_irq[n]);
+    g_autofree char *name = g_strdup_printf("dmac%d", n);
+
+    object_property_add_child(OBJECT(s), name, OBJECT(dmac));
+    s->dmac[n] = dmac;
+    object_property_set_link(OBJECT(dmac), "memory",
+                             OBJECT(get_system_memory()), &error_abort);
+    qdev_prop_set_uint8(dmac, "num_events", RK3588_DMAC_EVENTS);
+    qdev_prop_set_uint8(dmac, "num_periph_req", RK3588_DMAC_REQUESTS);
+    if (!sysbus_realize_and_unref(SYS_BUS_DEVICE(dmac), errp)) {
+        return false;
+    }
+    sysbus_mmio_map(SYS_BUS_DEVICE(dmac), 0, rk3588_dmacs[n].addr);
+
+    /* The window is 16 KiB and the ID registers are read from its last page */
+    memory_region_init_alias(&s->dmac_id[n], OBJECT(s), "dmac-id",
+                             sysbus_mmio_get_region(SYS_BUS_DEVICE(dmac), 0),
+                             0, RK3588_DMAC_PAGE);
+    memory_region_add_subregion(get_system_memory(),
+                                rk3588_dmacs[n].addr + 3 * RK3588_DMAC_PAGE,
+                                &s->dmac_id[n]);
+
+    /* All events share one interrupt */
+    object_property_set_int(OBJECT(orgate), "num-lines", RK3588_DMAC_EVENTS,
+                            &error_abort);
+    if (!qdev_realize(orgate, NULL, errp)) {
+        return false;
+    }
+    qdev_connect_gpio_out(orgate, 0,
+                          qdev_get_gpio_in(gic, rk3588_dmacs[n].irq));
+    sysbus_connect_irq(SYS_BUS_DEVICE(dmac), 0,
+                       qdev_get_gpio_in(gic, rk3588_dmacs[n].abort_irq));
+    for (int i = 0; i < RK3588_DMAC_EVENTS; i++) {
+        sysbus_connect_irq(SYS_BUS_DEVICE(dmac), i + 1,
+                           qdev_get_gpio_in(orgate, i));
+    }
+    return true;
+}
+
+static void rk3588_reset_exit(Object *obj, ResetType type)
+{
+    RK3588State *s = RK3588(obj);
+
+    /*
+     * The UART model has no DMA request lines and PL330 takes unconnected
+     * requests as always active. That is fine for transmitting, but would
+     * read endless garbage, so never request a receive transfer. Drivers
+     * then fetch the data from the FIFO.
+     */
+    for (int i = 0; i < RK3588_NUM_DMACS; i++) {
+        for (int j = 0; j < ARRAY_SIZE(rk3588_dmacs[i].uart_rx); j++) {
+            if (rk3588_dmacs[i].uart_rx[j] >= 0) {
+                qemu_irq_raise(qdev_get_gpio_in(s->dmac[i],
+                                                rk3588_dmacs[i].uart_rx[j]));
+            }
+        }
+    }
+}
+
 static void rk3588_realize(DeviceState *dev, Error **errp)
 {
     RK3588State *s = RK3588(dev);
@@ -306,6 +418,8 @@ static void rk3588_realize(DeviceState *dev, Error **errp)
 
     /* Everything that is not modelled reads as zero */
     create_unimplemented_device("rk3588-io", RK3588_IO_BASE, RK3588_IO_SIZE);
+    create_unimplemented_device("rk3588-pcie-dbi", RK3588_PCIE_DBI_BASE,
+                                RK3588_PCIE_DBI_SIZE);
 
     if (!memory_region_init_ram(&s->sram1, OBJECT(dev), "rk3588.sram1",
                                 RK3588_SRAM1_SIZE, errp) ||
@@ -322,8 +436,26 @@ static void rk3588_realize(DeviceState *dev, Error **errp)
         !rk3588_realize_dev(s, &s->sdmmc, RK3588_SDMMC_BASE, RK3588_SDMMC_IRQ,
                             errp) ||
         !rk3588_realize_dev(s, &s->timer, RK3588_TIMER0_BASE,
-                            RK3588_TIMER0_IRQ, errp)) {
+                            RK3588_TIMER0_IRQ, errp) ||
+        !rk3588_realize_dev(s, &s->emmc, RK3588_EMMC_BASE, RK3588_EMMC_IRQ,
+                            errp) ||
+        !rk3588_realize_dev(s, &s->wdt, RK3588_WDT_BASE, RK3588_WDT_IRQ,
+                            errp) ||
+        !rk3588_realize_dev(s, &s->rng, RK3588_RNG_BASE, RK3588_RNG_IRQ,
+                            errp)) {
         return;
+    }
+
+    for (i = 0; i < RK3588_NUM_DMACS; i++) {
+        if (!rk3588_realize_dmac(s, i, errp)) {
+            return;
+        }
+    }
+    for (i = 0; i < RK3588_NUM_I2CS; i++) {
+        if (!rk3588_realize_dev(s, &s->i2c[i], rk3588_i2cs[i].addr,
+                                rk3588_i2cs[i].irq, errp)) {
+            return;
+        }
     }
 
     for (i = 0; i < RK3588_NUM_GRFS; i++) {
@@ -363,7 +495,9 @@ static void rk3588_realize(DeviceState *dev, Error **errp)
 static void rk3588_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
+    ResettableClass *rc = RESETTABLE_CLASS(klass);
 
+    rc->phases.exit = rk3588_reset_exit;
     dc->realize = rk3588_realize;
     dc->desc = "Rockchip RK3588 SoC";
     /* Uses serial_hd() and the machine's CPU topology */

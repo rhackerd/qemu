@@ -617,6 +617,12 @@ config RK3588
     bool
     select ARM_GIC
     select DW_MSHC
+    select DW_WDT
+    select HYM8563
+    select OR_IRQ
+    select PL330
+    select RK3X_I2C
+    select ROCKCHIP_DWCMSHC
     select ROCKCHIP_GPIO
     select ROCKCHIP_SPI
     select ROCKCHIP_TIMER

@@ -9,12 +9,17 @@
 
 #include "hw/core/sysbus.h"
 #include "hw/cpu/cluster.h"
+#include "hw/core/or-irq.h"
 #include "hw/gpio/rockchip_gpio.h"
+#include "hw/i2c/rk3x_i2c.h"
 #include "hw/intc/arm_gicv3_common.h"
+#include "hw/misc/rk3588_rng.h"
 #include "hw/misc/rk3588_sysctl.h"
 #include "hw/sd/dw_mshc.h"
+#include "hw/sd/rockchip_dwcmshc.h"
 #include "hw/ssi/rockchip_spi.h"
 #include "hw/timer/rockchip_timer.h"
+#include "hw/watchdog/dw_wdt.h"
 #include "qom/object.h"
 #include "target/arm/cpu.h"
 
@@ -30,7 +35,9 @@ enum {
     RK3588_NUM_LITTLE_CPUS = 4,
     RK3588_NUM_BIG_CPUS = 4,
     RK3588_NUM_CPUS = RK3588_NUM_LITTLE_CPUS + RK3588_NUM_BIG_CPUS,
+    RK3588_NUM_DMACS = 3,
     RK3588_NUM_GPIOS = 5,
+    RK3588_NUM_I2CS = 9,
     RK3588_NUM_GRFS = 20,
     RK3588_NUM_SPIS = 5,
     RK3588_NUM_UARTS = 10,
@@ -53,7 +60,14 @@ struct RK3588State {
     RockchipGpioState gpio[RK3588_NUM_GPIOS];
     RockchipSpiState spi[RK3588_NUM_SPIS];
     DwMshcState sdmmc;
+    RockchipDwcmshcState emmc;
     RockchipTimerState timer;
+    Rk3xI2CState i2c[RK3588_NUM_I2CS];
+    DwWdtState wdt;
+    RK3588RngState rng;
+    DeviceState *dmac[RK3588_NUM_DMACS];
+    MemoryRegion dmac_id[RK3588_NUM_DMACS];
+    OrIRQState dmac_irq[RK3588_NUM_DMACS];
 
     MemoryRegion sram1;
     MemoryRegion sram2;

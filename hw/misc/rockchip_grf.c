@@ -15,6 +15,9 @@ static uint64_t rockchip_grf_read(void *opaque, hwaddr offset, unsigned size)
 {
     RockchipGrfState *s = opaque;
 
+    if (s->status_value && offset == s->status_offset) {
+        return s->status_value;
+    }
     return s->regs[offset / 4];
 }
 
@@ -77,6 +80,8 @@ static const VMStateDescription rockchip_grf_vmstate = {
 
 static const Property rockchip_grf_properties[] = {
     DEFINE_PROP_UINT32("size", RockchipGrfState, size, 0x1000),
+    DEFINE_PROP_UINT32("status-offset", RockchipGrfState, status_offset, 0),
+    DEFINE_PROP_UINT32("status-value", RockchipGrfState, status_value, 0),
 };
 
 static void rockchip_grf_class_init(ObjectClass *klass, const void *data)

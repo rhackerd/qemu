@@ -58,6 +58,9 @@ struct RockchipGrfState {
     uint32_t size;
     uint32_t num_regs;
     uint32_t *regs;
+    /* An optional read-only register with a fixed value */
+    uint32_t status_offset;
+    uint32_t status_value;
 };
 
 /* SCMI server which on real hardware is part of the EL3 firmware */

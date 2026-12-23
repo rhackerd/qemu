@@ -27,3 +27,7 @@ config CADENCE_SDHCI
 config AXIADO_SDHCI
     bool
     select SDHCI
+
+config DW_MSHC
+    bool
+    select SD

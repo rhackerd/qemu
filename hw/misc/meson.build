@@ -78,6 +78,7 @@ system_ss.add(when: 'CONFIG_RK3588', if_true: files(
   'rk3588_pmu.c',
   'rk3588_scmi.c',
   'rk3588_rng.c',
+  'rk3588_usbdp_phy.c',
   'rk806.c',
   'rk8602.c',
   'rockchip_grf.c',

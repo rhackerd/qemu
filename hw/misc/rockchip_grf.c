@@ -15,7 +15,8 @@ static uint64_t rockchip_grf_read(void *opaque, hwaddr offset, unsigned size)
 {
     RockchipGrfState *s = opaque;
 
-    if (s->status_value && offset == s->status_offset) {
+    if (s->status_value &&
+        (offset == s->status_offset || offset == s->status2_offset)) {
         return s->status_value;
     }
     return s->regs[offset / 4];
@@ -50,6 +51,9 @@ static void rockchip_grf_realize(DeviceState *dev, Error **errp)
 {
     RockchipGrfState *s = ROCKCHIP_GRF(dev);
 
+    if (!s->status2_offset) {
+        s->status2_offset = s->status_offset;
+    }
     if (!s->size || s->size % 4) {
         error_setg(errp, "invalid register file size %u", s->size);
         return;
@@ -81,6 +85,7 @@ static const VMStateDescription rockchip_grf_vmstate = {
 static const Property rockchip_grf_properties[] = {
     DEFINE_PROP_UINT32("size", RockchipGrfState, size, 0x1000),
     DEFINE_PROP_UINT32("status-offset", RockchipGrfState, status_offset, 0),
+    DEFINE_PROP_UINT32("status2-offset", RockchipGrfState, status2_offset, 0),
     DEFINE_PROP_UINT32("status-value", RockchipGrfState, status_value, 0),
 };
 

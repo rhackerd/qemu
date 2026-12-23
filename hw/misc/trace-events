@@ -474,3 +474,20 @@ restore_host_x86_igvm(void) ""
 # tt_atlantis_prcm.c
 tt_atlantis_prcm_read(uint32_t domain, uint64_t offset, uint64_t data) "domain 0x%02x offset 0x%" PRIx64 " data 0x%" PRIx64
 tt_atlantis_prcm_write(uint32_t domain, uint64_t offset, uint64_t data) "domain 0x%02x offset 0x%" PRIx64 " data 0x%" PRIx64
+
+# rk3588_cru.c
+rk3588_cru_read(uint64_t offset, uint32_t val) "offset 0x%" PRIx64 " val 0x%x"
+rk3588_cru_write(uint64_t offset, uint64_t val) "offset 0x%" PRIx64 " val 0x%" PRIx64
+
+# rk3588_pmu.c
+rk3588_pmu_read(uint64_t offset, uint32_t val) "offset 0x%" PRIx64 " val 0x%x"
+rk3588_pmu_write(uint64_t offset, uint64_t val) "offset 0x%" PRIx64 " val 0x%" PRIx64
+rk3588_pmu_domain(const char *name, const char *state) "power domain %s %s"
+
+# rk3588_scmi.c
+rk3588_scmi_message(uint8_t proto, uint8_t msg, int status) "protocol 0x%x message 0x%x status %d"
+rk3588_scmi_clock_rate(const char *name, uint64_t rate) "%s %" PRIu64 " Hz"
+
+# rk806.c
+rk806_read(uint16_t addr, uint32_t val) "addr 0x%x val 0x%x"
+rk806_write(uint16_t addr, uint8_t val) "addr 0x%x val 0x%x"

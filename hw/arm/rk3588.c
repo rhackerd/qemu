@@ -25,6 +25,8 @@
 
 #define RK3588_GICD_BASE        0xfe600000
 #define RK3588_GICR_BASE        0xfe680000
+#define RK3588_ITS_BASE         0xfe640000
+#define RK3588_ITS_STRIDE       0x20000
 #define RK3588_CRU_BASE         0xfd7c0000
 #define RK3588_PMU_BASE         0xfd8d8000
 #define RK3588_SDMMC_BASE       0xfe2c0000
@@ -60,7 +62,8 @@
 #define RK3588_IO_BASE          0xf0000000
 #define RK3588_IO_SIZE          0x10000000
 #define RK3588_PCIE_DBI_BASE    0xa40000000ULL
-#define RK3588_PCIE_DBI_SIZE    0x1400000
+#define RK3588_PCIE_APB_BASE    0xfe150000
+#define RK3588_PCIE_SMMU_BASE   0xfc900000
 #define RK3588_CNTFRQ           24000000
 
 /* SMC Calling Convention */
@@ -76,6 +79,7 @@ static const struct {
     uint32_t size;
     uint32_t status_offset;
     uint32_t status_value;
+    uint32_t status2_offset;
 } rk3588_grfs[RK3588_NUM_GRFS] = {
     { "pmu1grf",        0xfd58a000, 0x2000 },
     /* SOC_STATUS1: a monitor is plugged into HDMI0 */
@@ -95,7 +99,8 @@ static const struct {
     { "usb2phy2-grf",   0xfd5d8000, 0x4000 },
     { "usb2phy3-grf",   0xfd5dc000, 0x4000 },
     { "ioc",            0xfd5f0000, 0x10000 },
-    { "pcie30phy-grf",  0xfd5b8000, 0x4000 },
+    /* PHY0_STATUS1 and PHY1_STATUS1: the SRAM is initialized */
+    { "pcie30phy-grf",  0xfd5b8000, 0x4000, 0x904, 1 << 0, 0xa04 },
 };
 
 static const struct {
@@ -153,6 +158,25 @@ static const struct {
 };
 
 /* The parts of the EL3 firmware which QEMU's PSCI implementation lacks */
+static const struct {
+    const char *name;
+    int intx_irq;
+} rk3588_pcies[RK3588_NUM_PCIES] = {
+    [RK3588_PCIE3X4]   = { "pcie3x4", 260 },
+    [RK3588_PCIE3X2]   = { "pcie3x2", 255 },
+    [RK3588_PCIE2X1L0] = { "pcie2x1l0", 240 },
+    [RK3588_PCIE2X1L1] = { "pcie2x1l1", 245 },
+    [RK3588_PCIE2X1L2] = { "pcie2x1l2", 250 },
+};
+
+/* Indexed by SMMUIrq */
+static const int rk3588_pcie_smmu_irqs[] = {
+    [SMMU_IRQ_EVTQ] = 369,
+    [SMMU_IRQ_PRIQ] = 374,
+    [SMMU_IRQ_CMD_SYNC] = 367,
+    [SMMU_IRQ_GERROR] = 371,
+};
+
 static bool rk3588_firmware_call(ARMCPU *cpu, void *opaque)
 {
     RK3588State *s = opaque;
@@ -192,6 +216,16 @@ static void rk3588_init(Object *obj)
     qdev_prop_set_uint32(DEVICE(&s->little_cluster), "cluster-id", 0);
 
     object_initialize_child(obj, "gic", &s->gic, gicv3_class_name());
+    for (i = 0; i < RK3588_NUM_ITS; i++) {
+        g_autofree char *name = g_strdup_printf("its%d", i);
+
+        object_initialize_child(obj, name, &s->its[i], its_class_name());
+    }
+    for (i = 0; i < RK3588_NUM_PCIES; i++) {
+        object_initialize_child(obj, rk3588_pcies[i].name, &s->pcie[i],
+                                TYPE_RK3588_PCIE_HOST);
+    }
+    object_initialize_child(obj, "pcie-smmu", &s->pcie_smmu, TYPE_ARM_SMMUV3);
     object_initialize_child(obj, "cru", &s->cru, TYPE_RK3588_CRU);
     object_initialize_child(obj, "pmu", &s->pmu, TYPE_RK3588_PMU);
     object_initialize_child(obj, "scmi", &s->scmi, TYPE_RK3588_SCMI);
@@ -330,6 +364,7 @@ static bool rk3588_realize_gic(RK3588State *s, unsigned num_cpus, Error **errp)
      * would wake up the core otherwise.
      */
     qdev_prop_set_bit(gic, "has-security-extensions", true);
+    qdev_prop_set_bit(gic, "has-lpi", true);
     qlist_append_int(redist_region_count, num_cpus);
     qdev_prop_set_array(gic, "redist-region-count", redist_region_count);
     object_property_set_link(OBJECT(gic), "sysmem",
@@ -532,6 +567,54 @@ static bool rk3588_realize_usb(RK3588State *s, Error **errp)
     return true;
 }
 
+static bool rk3588_realize_pcie(RK3588State *s, Error **errp)
+{
+    DeviceState *gic = DEVICE(&s->gic);
+    SMMUState *smmu = ARM_SMMU(&s->pcie_smmu);
+
+    for (int i = 0; i < RK3588_NUM_ITS; i++) {
+        object_property_set_link(OBJECT(&s->its[i]), "parent-gicv3",
+                                 OBJECT(gic), &error_abort);
+        if (!rk3588_realize_dev(s, &s->its[i],
+                                RK3588_ITS_BASE + i * RK3588_ITS_STRIDE,
+                                -1, errp)) {
+            return false;
+        }
+    }
+
+    for (int i = 0; i < RK3588_NUM_PCIES; i++) {
+        SysBusDevice *sbd = SYS_BUS_DEVICE(&s->pcie[i]);
+
+        qdev_prop_set_string(DEVICE(sbd), "bus-name", rk3588_pcies[i].name);
+        if (!rk3588_realize_dev(s, sbd, RK3588_PCIE_DBI_BASE +
+                                i * RK3588_PCIE_DBI_SIZE,
+                                rk3588_pcies[i].intx_irq, errp)) {
+            return false;
+        }
+        sysbus_mmio_map(sbd, 1, RK3588_PCIE_APB_BASE +
+                        i * RK3588_PCIE_APB_SIZE);
+    }
+
+    /* One SMMU translates for all controllers */
+    object_property_set_link(OBJECT(smmu), "primary-bus",
+                             OBJECT(PCI_HOST_BRIDGE(&s->pcie[0])->bus),
+                             &error_abort);
+    object_property_set_link(OBJECT(smmu), "memory",
+                             OBJECT(get_system_memory()), &error_abort);
+    if (!rk3588_realize_dev(s, smmu, RK3588_PCIE_SMMU_BASE, -1, errp)) {
+        return false;
+    }
+    for (int i = 0; i < ARRAY_SIZE(rk3588_pcie_smmu_irqs); i++) {
+        sysbus_connect_irq(SYS_BUS_DEVICE(smmu), i,
+                           qdev_get_gpio_in(gic, rk3588_pcie_smmu_irqs[i]));
+    }
+    for (int i = 1; i < RK3588_NUM_PCIES; i++) {
+        pci_setup_iommu(PCI_HOST_BRIDGE(&s->pcie[i])->bus, smmu->iommu_ops,
+                        smmu);
+    }
+    return true;
+}
+
 static void rk3588_realize(DeviceState *dev, Error **errp)
 {
     RK3588State *s = RK3588(dev);
@@ -552,8 +635,6 @@ static void rk3588_realize(DeviceState *dev, Error **errp)
 
     /* Everything that is not modelled reads as zero */
     create_unimplemented_device("rk3588-io", RK3588_IO_BASE, RK3588_IO_SIZE);
-    create_unimplemented_device("rk3588-pcie-dbi", RK3588_PCIE_DBI_BASE,
-                                RK3588_PCIE_DBI_SIZE);
 
     if (!memory_region_init_ram(&s->sram1, OBJECT(dev), "rk3588.sram1",
                                 RK3588_SRAM1_SIZE, errp) ||
@@ -580,7 +661,8 @@ static void rk3588_realize(DeviceState *dev, Error **errp)
         return;
     }
 
-    if (!rk3588_realize_display(s, errp) || !rk3588_realize_usb(s, errp)) {
+    if (!rk3588_realize_display(s, errp) || !rk3588_realize_usb(s, errp) ||
+        !rk3588_realize_pcie(s, errp)) {
         return;
     }
     for (i = 0; i < RK3588_NUM_DMACS; i++) {
@@ -601,6 +683,8 @@ static void rk3588_realize(DeviceState *dev, Error **errp)
                              rk3588_grfs[i].status_offset);
         qdev_prop_set_uint32(DEVICE(&s->grf[i]), "status-value",
                              rk3588_grfs[i].status_value);
+        qdev_prop_set_uint32(DEVICE(&s->grf[i]), "status2-offset",
+                             rk3588_grfs[i].status2_offset);
         if (!rk3588_realize_dev(s, &s->grf[i], rk3588_grfs[i].addr, -1,
                                 errp)) {
             return;

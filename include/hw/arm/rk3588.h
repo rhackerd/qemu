@@ -8,6 +8,7 @@
 #define HW_ARM_RK3588_H
 
 #include "hw/core/sysbus.h"
+#include "hw/arm/smmuv3.h"
 #include "hw/cpu/cluster.h"
 #include "hw/core/or-irq.h"
 #include "hw/display/dw_hdmi_qp.h"
@@ -15,9 +16,11 @@
 #include "hw/gpio/rockchip_gpio.h"
 #include "hw/i2c/rk3x_i2c.h"
 #include "hw/intc/arm_gicv3_common.h"
+#include "hw/intc/arm_gicv3_its_common.h"
 #include "hw/misc/rk3588_rng.h"
 #include "hw/misc/rk3588_sysctl.h"
 #include "hw/misc/rk3588_usbdp_phy.h"
+#include "hw/pci-host/rk3588_pcie.h"
 #include "hw/sd/dw_mshc.h"
 #include "hw/sd/rockchip_dwcmshc.h"
 #include "hw/ssi/rockchip_spi.h"
@@ -46,12 +49,23 @@ enum {
     RK3588_NUM_I2CS = 9,
     RK3588_NUM_GRFS = 18,
     RK3588_NUM_HDPTX_PHYS = 2,
+    RK3588_NUM_ITS = 2,
+    RK3588_NUM_PCIES = 5,
     RK3588_NUM_SPIS = 5,
     RK3588_NUM_UARTS = 10,
     RK3588_NUM_USB2_HOSTS = 2,
     RK3588_NUM_USB3S = 2,
     /* Shared peripheral interrupts */
     RK3588_NUM_SPI_IRQS = 480,
+};
+
+/* PCI Express controllers, in the order of their addresses */
+enum {
+    RK3588_PCIE3X4,
+    RK3588_PCIE3X2,
+    RK3588_PCIE2X1L0,
+    RK3588_PCIE2X1L1,
+    RK3588_PCIE2X1L2,
 };
 
 struct RK3588State {
@@ -61,6 +75,7 @@ struct RK3588State {
     CPUClusterState big_cluster;
     ARMCPU cpu[RK3588_NUM_CPUS];
     GICv3State gic;
+    GICv3ITSState its[RK3588_NUM_ITS];
 
     RK3588CruState cru;
     RK3588PmuState pmu;
@@ -83,6 +98,8 @@ struct RK3588State {
     OHCISysBusState ohci[RK3588_NUM_USB2_HOSTS];
     USBDWC3 usb3[RK3588_NUM_USB3S];
     RK3588UsbdpPhyState usbdp_phy[RK3588_NUM_USB3S];
+    RK3588PcieHostState pcie[RK3588_NUM_PCIES];
+    SMMUv3State pcie_smmu;
     DeviceState *dmac[RK3588_NUM_DMACS];
     MemoryRegion dmac_id[RK3588_NUM_DMACS];
     OrIRQState dmac_irq[RK3588_NUM_DMACS];

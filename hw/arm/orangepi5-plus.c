@@ -15,6 +15,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
 #include "hw/ssi/ssi.h"
+#include "net/net.h"
 #include "system/address-spaces.h"
 #include "system/blockdev.h"
 #include "system/device_tree.h"
@@ -66,6 +67,26 @@ static void orangepi5_plus_modify_dtb(const struct arm_boot_info *info,
         qemu_fdt_setprop_sized_cells(fdt, "/memory", "reg",
                                      2, (uint64_t)FIRMWARE_RAM_SIZE,
                                      2, low - FIRMWARE_RAM_SIZE);
+    }
+}
+
+/*
+ * The board has two Realtek RTL8125 Ethernet controllers, which are not
+ * modelled. Put the configured network cards in their place.
+ */
+static void orangepi5_plus_create_nics(OrangePi5PlusState *s)
+{
+    static const int ports[] = { RK3588_PCIE2X1L2, RK3588_PCIE2X1L1 };
+    MachineClass *mc = MACHINE_GET_CLASS(s);
+
+    for (int i = 0; i < ARRAY_SIZE(ports); i++) {
+        DeviceState *nic = qemu_create_nic_device(mc->default_nic, true, NULL);
+        PCIBridge *port = PCI_BRIDGE(&s->soc.pcie[ports[i]].root_port);
+
+        if (nic) {
+            qdev_realize_and_unref(nic, BUS(pci_bridge_get_sec_bus(port)),
+                                   &error_fatal);
+        }
     }
 }
 
@@ -132,6 +153,8 @@ static void orangepi5_plus_init(MachineState *machine)
     i2c_slave_create_simple(s->soc.i2c[1].bus, "rk8602", 0x42);
     i2c_slave_create_simple(s->soc.i2c[6].bus, "hym8563", 0x51);
 
+    orangepi5_plus_create_nics(s);
+
     s->boot_info = (struct arm_boot_info) {
         .loader_start = 0,
         .board_id = -1,
@@ -156,6 +179,7 @@ static void orangepi5_plus_class_init(ObjectClass *oc, const void *data)
     mc->default_ram_size = 4 * GiB;
     mc->default_ram_id = "orangepi5-plus.ram";
     mc->block_default_type = IF_SD;
+    mc->default_nic = "e1000e";
     mc->no_floppy = 1;
     mc->no_cdrom = 1;
     mc->no_parallel = 1;

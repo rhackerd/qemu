@@ -615,11 +615,15 @@ config FSL_IMX7
 
 config RK3588
     bool
+    imply E1000E_PCI_EXPRESS
+    imply PCI_DEVICES
     select ARM_GIC
+    select ARM_SMMUV3
     select DW_MSHC
     select DW_WDT
     select HYM8563
     select OR_IRQ
+    select PCI_EXPRESS_RK3588
     select PL330
     select RK3588_DISPLAY
     select RK3X_I2C

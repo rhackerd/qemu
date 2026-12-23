@@ -157,7 +157,6 @@ static const struct {
     { 0xfed10000, 90, 91, { 8, 10, 12, -1 } },
 };
 
-/* The parts of the EL3 firmware which QEMU's PSCI implementation lacks */
 static const struct {
     const char *name;
     int intx_irq;
@@ -177,6 +176,7 @@ static const int rk3588_pcie_smmu_irqs[] = {
     [SMMU_IRQ_GERROR] = 371,
 };
 
+/* The parts of the EL3 firmware which QEMU's PSCI implementation lacks */
 static bool rk3588_firmware_call(ARMCPU *cpu, void *opaque)
 {
     RK3588State *s = opaque;

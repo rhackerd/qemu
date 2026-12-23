@@ -10,6 +10,7 @@
 #include "qapi/error.h"
 #include "hw/arm/boot.h"
 #include "hw/arm/rk3588.h"
+#include "hw/arm/rk3588_guard.h"
 #include "hw/core/boards.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
@@ -31,6 +32,9 @@ struct OrangePi5PlusState {
     struct arm_boot_info boot_info;
     MemoryRegion ram_low;
     MemoryRegion ram_high;
+    bool strict;
+    char *strict_log;
+    char *strict_symbols;
 };
 
 /* The firmware keeps the first 2 MiB of DRAM for itself. */
@@ -120,6 +124,10 @@ static void orangepi5_plus_init(MachineState *machine)
 
     object_initialize_child(OBJECT(machine), "soc", &s->soc, TYPE_RK3588);
     sysbus_realize(SYS_BUS_DEVICE(&s->soc), &error_fatal);
+    if (s->strict || s->strict_log || s->strict_symbols) {
+        rk3588_guard_init(&s->soc, s->strict_log, s->strict_symbols,
+                          &error_fatal);
+    }
 
     pmic = ssi_create_peripheral(s->soc.spi[PMIC_SPI].bus, "rk806");
     qdev_connect_gpio_out_named(DEVICE(&s->soc.spi[PMIC_SPI]), "cs", 0,
@@ -160,11 +168,61 @@ static void orangepi5_plus_init(MachineState *machine)
         .board_id = -1,
         .ram_size = low,
         .psci_conduit = QEMU_PSCI_CONDUIT_SMC,
+        .elf_after_firmware = true,
         .modify_dtb = orangepi5_plus_modify_dtb,
     };
     if (!qtest_enabled()) {
         arm_load_kernel(&s->soc.cpu[0], machine, &s->boot_info);
+        if (machine->kernel_filename) {
+            rk3588_guard_check_entry(s->boot_info.entry, FIRMWARE_RAM_SIZE);
+        }
     }
+}
+
+static bool orangepi5_plus_get_strict(Object *obj, Error **errp)
+{
+    return ORANGEPI5_PLUS_MACHINE(obj)->strict;
+}
+
+static void orangepi5_plus_set_strict(Object *obj, bool value, Error **errp)
+{
+    ORANGEPI5_PLUS_MACHINE(obj)->strict = value;
+}
+
+static char *orangepi5_plus_get_strict_log(Object *obj, Error **errp)
+{
+    return g_strdup(ORANGEPI5_PLUS_MACHINE(obj)->strict_log);
+}
+
+static void orangepi5_plus_set_strict_log(Object *obj, const char *value,
+                                          Error **errp)
+{
+    OrangePi5PlusState *s = ORANGEPI5_PLUS_MACHINE(obj);
+
+    g_free(s->strict_log);
+    s->strict_log = g_strdup(value);
+}
+
+static char *orangepi5_plus_get_strict_symbols(Object *obj, Error **errp)
+{
+    return g_strdup(ORANGEPI5_PLUS_MACHINE(obj)->strict_symbols);
+}
+
+static void orangepi5_plus_set_strict_symbols(Object *obj, const char *value,
+                                              Error **errp)
+{
+    OrangePi5PlusState *s = ORANGEPI5_PLUS_MACHINE(obj);
+
+    g_free(s->strict_symbols);
+    s->strict_symbols = g_strdup(value);
+}
+
+static void orangepi5_plus_finalize(Object *obj)
+{
+    OrangePi5PlusState *s = ORANGEPI5_PLUS_MACHINE(obj);
+
+    g_free(s->strict_log);
+    g_free(s->strict_symbols);
 }
 
 static void orangepi5_plus_class_init(ObjectClass *oc, const void *data)
@@ -183,6 +241,22 @@ static void orangepi5_plus_class_init(ObjectClass *oc, const void *data)
     mc->no_floppy = 1;
     mc->no_cdrom = 1;
     mc->no_parallel = 1;
+
+    object_class_property_add_bool(oc, "strict", orangepi5_plus_get_strict,
+                                   orangepi5_plus_set_strict);
+    object_class_property_set_description(oc, "strict",
+        "Let accesses fail that would fail on the real board, and explain "
+        "mistakes of the guest");
+    object_class_property_add_str(oc, "strict-log",
+                                  orangepi5_plus_get_strict_log,
+                                  orangepi5_plus_set_strict_log);
+    object_class_property_set_description(oc, "strict-log",
+        "Write the explanations of the strict mode to this file");
+    object_class_property_add_str(oc, "strict-symbols",
+                                  orangepi5_plus_get_strict_symbols,
+                                  orangepi5_plus_set_strict_symbols);
+    object_class_property_set_description(oc, "strict-symbols",
+        "ELF file with function names for the explanations");
 }
 
 static const TypeInfo orangepi5_plus_types[] = {
@@ -190,6 +264,7 @@ static const TypeInfo orangepi5_plus_types[] = {
         .name = TYPE_ORANGEPI5_PLUS_MACHINE,
         .parent = TYPE_MACHINE,
         .instance_size = sizeof(OrangePi5PlusState),
+        .instance_finalize = orangepi5_plus_finalize,
         .class_init = orangepi5_plus_class_init,
     },
 };

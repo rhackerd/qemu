@@ -31,3 +31,7 @@ config AXIADO_SDHCI
 config DW_MSHC
     bool
     select SD
+
+config ROCKCHIP_DWCMSHC
+    bool
+    select SDHCI
